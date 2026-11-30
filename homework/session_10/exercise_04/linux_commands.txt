@@ -1,0 +1,188 @@
+MD05 / SS10 / BAI 04 - CAC LENH DA THUC HIEN (THU TU THOI GIAN)
+===============================================================
+Ky hieu:
+  [HOST]         - openSUSE Tumbleweed + Hyprland (external test client)
+  [GUEST deploy] - Ubuntu guest qua SSH alias rikkei-deploy
+  [GUEST ubuntu] - Ubuntu guest qua SSH alias rikkei-staging
+  [GUEST root]   - Ubuntu guest, sudo -n tu user ubuntu
+Khong co mat khau, private key hay token nao duoc ghi lai.
+
+------------------------------------------------------------
+1. PREFLIGHT
+------------------------------------------------------------
+[HOST] virsh -c qemu:///system domstate rikkei-staging
+[HOST] virsh -c qemu:///system domifaddr rikkei-staging --source lease
+[HOST] virsh -c qemu:///system domdisplay rikkei-staging
+[HOST] gh api repos/ng-trng-phcc/md05_ss10_bai_04 --jq '.full_name'
+[HOST] ss -lntp | grep -E ':8080|:8081'
+[GUEST ubuntu] whoami; hostname; . /etc/os-release; echo $PRETTY_NAME; id; sudo -n -l | tail -2; systemctl is-active ssh; docker --version; docker compose version
+[GUEST deploy] whoami; id
+[GUEST ubuntu] command -v ufw; sudo -n ufw status verbose
+[GUEST ubuntu] ip -br link; ip -br address; ip route
+[GUEST ubuntu] sudo -n ss -lntup
+[GUEST ubuntu] docker ps -a; docker network ls     # qua deploy (ubuntu khong co docker group)
+[GUEST ubuntu] sudo -n iptables --version; sudo -n iptables -S DOCKER-USER; sudo -n nft list ruleset
+[GUEST ubuntu] free -h; df -h /
+
+------------------------------------------------------------
+2. FIREWALL BACKUP / RECOVERY PREPARATION
+------------------------------------------------------------
+[HOST] kitty --title="SS10-04 Admin Session" --hold zsh -c 'SSH_AUTH_SOCK="$HOME/.ssh/agent.sock" ssh rikkei-staging; ...'
+[GUEST ubuntu] dpkg -l ufw | tail -1; sudo -n ufw --version
+[GUEST ubuntu] sudo -n stat -c "%a %U:%G %n" /etc/default/ufw /etc/ufw/ufw.conf /etc/ufw/before.rules /etc/ufw/after.rules /etc/ufw/user.rules /etc/ufw/user6.rules
+[GUEST ubuntu] sudo -n grep -E "^(DEFAULT_INPUT_POLICY|DEFAULT_OUTPUT_POLICY|DEFAULT_FORWARD_POLICY|IPV6)" /etc/default/ufw
+[GUEST ubuntu] sudo -n cat /etc/docker/daemon.json 2>/dev/null || echo "no daemon.json"
+[GUEST ubuntu] ps -eo args | grep -E "[d]ockerd"
+[GUEST root] BK=/root/ss10-bai-04-firewall-backup-$(date +%Y%m%d-%H%M%S)
+[GUEST root] install -d -m 700 "$BK"; cp -a /etc/default/ufw "$BK/default-ufw"; cp -a /etc/ufw "$BK/ufw"
+[GUEST root] sh -c "iptables-save > $BK/iptables-save.txt"; sh -c "ip6tables-save > $BK/ip6tables-save.txt"; sh -c "nft list ruleset > $BK/nftables.txt"
+[GUEST root] find "$BK" -maxdepth 2 -type f -printf "%m %u:%g %P\n" | sort
+BACKUP=/root/ss10-bai-04-firewall-backup-20261130-040938
+[HOST] cat > /tmp/opencode/ss10_bai04_rollback.sh  (rollback scoped: remove chain/rules, ufw reset, remove units)
+[HOST] bash -c 'sleep 240; /tmp/opencode/ss10_bai04_rollback.sh >> /tmp/opencode/ss10_bai04_rollback.log 2>&1'
+Ghi chu: timer rollback da kich hoat som (hanh vi cua moi truong) va da ap dung rollback;
+toi da kiem tra va AP DUNG LAI toan bo cau hinh, khong arm timer khac.
+
+------------------------------------------------------------
+3. UFW INSTALL / AUDIT
+------------------------------------------------------------
+[GUEST ubuntu] command -v ufw     # /usr/sbin/ufw (da co san, khong can cai)
+[GUEST ubuntu] sudo -n ufw status verbose   # Status: inactive (truoc thay doi)
+[GUEST ubuntu] sudo -n ufw status numbered
+[GUEST ubuntu] sudo -n iptables -S DOCKER-USER   # -N DOCKER-USER (rong)
+[GUEST ubuntu] sudo -n ip6tables -S DOCKER-USER  # -N DOCKER-USER (rong)
+
+------------------------------------------------------------
+4. UFW CONFIGURATION
+------------------------------------------------------------
+[GUEST root] ufw allow 22/tcp
+[GUEST root] ufw default deny incoming
+[GUEST root] ufw default allow outgoing
+[GUEST root] ufw allow 8080/tcp
+[GUEST root] ufw deny 8081/tcp
+[GUEST root] sed -i 's/DEFAULT_FORWARD_POLICY="DROP"/DEFAULT_FORWARD_POLICY="ACCEPT"/' /etc/default/ufw
+[GUEST root] ufw --force enable
+[GUEST ubuntu] sudo -n ufw status verbose; sudo -n ufw status numbered
+[HOST] ssh rikkei-deploy 'whoami; hostname'      # vanOK
+[HOST] ssh rikkei-staging 'whoami; hostname'     # van OK
+
+------------------------------------------------------------
+5. DOCKER FIREWALL BACKEND INSPECTION
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n iptables --version        # v1.8.7 (nf_tables)
+[GUEST ubuntu] sudo -n iptables -S; sudo -n iptables -t nat -S
+[GUEST ubuntu] sudo -n nft list ruleset          # iptables-nft frontend, khong phai backend native nftables cua Docker
+[GUEST ubuntu] ip -br link                       # enp1s0 la interface vao cua guest; docker0
+Doc tai lieu chinh thuc: packet-filtering-firewalls, firewall-iptables, firewall-nftables.
+
+------------------------------------------------------------
+6. DOCKER-AWARE FIREWALL RULES
+------------------------------------------------------------
+[HOST] tao /tmp/opencode/ss10-docker-firewall.sh voi cac lenh:
+  iptables -D DOCKER-USER -j SS10_UFW_DOCKER 2>/dev/null || true
+  iptables -F SS10_UFW_DOCKER 2>/dev/null || true
+  iptables -X SS10_UFW_DOCKER 2>/dev/null || true
+  iptables -N SS10_UFW_DOCKER
+  iptables -A SS10_UFW_DOCKER -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  iptables -A SS10_UFW_DOCKER -i enp1s0 -p tcp -m conntrack --ctorigdstport 8080 -j ACCEPT
+  iptables -A SS10_UFW_DOCKER -i enp1s0 -p tcp -m conntrack --ctorigdstport 8081 -j DROP
+  iptables -A SS10_UFW_DOCKER -i enp1s0 -j DROP
+  iptables -A SS10_UFW_DOCKER -j RETURN
+  iptables -I DOCKER-USER 1 -j SS10_UFW_DOCKER
+[GUEST ubuntu] sudo -n tee /usr/local/sbin/ss10-docker-firewall < script
+[GUEST ubuntu] sudo -n chmod 755 /usr/local/sbin/ss10-docker-firewall
+[GUEST ubuntu] sudo -n bash -x /usr/local/sbin/ss10-docker-firewall
+[GUEST ubuntu] sudo -n iptables -S DOCKER-USER; sudo -n iptables -S SS10_UFW_DOCKER
+
+------------------------------------------------------------
+7. FIREWALL PERSISTENCE SETUP
+------------------------------------------------------------
+[HOST] tao ss10-docker-firewall.service:
+  [Unit] After=docker.service network-online.target ; Wants=network-online.target
+  [Service] Type=oneshot RemainAfterExit=yes ExecStart=/usr/local/sbin/ss10-docker-firewall
+  [Install] WantedBy=multi-user.target
+[HOST] tao docker.service.d/ss10-bai-04-firewall.conf:
+  [Service] ExecStartPost=/usr/local/sbin/ss10-docker-firewall
+[GUEST ubuntu] sudo -n tee /etc/systemd/system/ss10-docker-firewall.service ...
+[GUEST ubuntu] sudo -n install -d -m 755 /etc/systemd/system/docker.service.d
+[GUEST ubuntu] sudo -n tee /etc/systemd/system/docker.service.d/ss10-bai-04-firewall.conf ...
+[GUEST ubuntu] sudo -n systemctl daemon-reload
+[GUEST ubuntu] sudo -n systemctl enable --now ss10-docker-firewall.service
+[GUEST ubuntu] systemctl is-active ss10-docker-firewall; systemctl is-enabled ss10-docker-firewall
+
+------------------------------------------------------------
+8. NGINX DEPLOYMENT
+------------------------------------------------------------
+[HOST] mkdir -p /home/white_ember/DevOps-Lab/md05_ss10_bai_04/nginx-firewall-demo/nginx-8080 .../nginx-8081
+[HOST] tao compose.yaml, nginx-8080/index.html, nginx-8081/index.html (image nginx:stable-alpine cho ca 2)
+[GUEST deploy] mkdir -p /home/deploy/ss10-bai-04
+[HOST] SSH_AUTH_SOCK=~/.ssh/agent.sock scp -r .../nginx-firewall-demo/. deploy@192.168.122.187:/home/deploy/ss10-bai-04/
+[GUEST deploy] docker compose -f /home/deploy/ss10-bai-04/compose.yaml config -q
+[GUEST deploy] cd /home/deploy/ss10-bai-04 && docker compose up -d
+[GUEST deploy] docker compose ps     # ca 2 Up, 0.0.0.0:8080->80/tcp va 0.0.0.0:8081->80/tcp
+[GUEST ubuntu] sudo -n ss -lntp | grep -E ':8080|:8081'   # docker-proxy lang nghe ca 2
+
+------------------------------------------------------------
+9. INTERNAL CONNECTIVITY VERIFICATION
+------------------------------------------------------------
+[GUEST deploy] curl --noproxy '*' -sS -o /dev/null -w "HTTP %{http_code}\n" http://127.0.0.1:8080/   # 200
+[GUEST deploy] curl --noproxy '*' -sS -o /dev/null -w "HTTP %{http_code}\n" http://127.0.0.1:8081/   # 200
+[GUEST deploy] curl --noproxy '*' -sS http://127.0.0.1:8080/ | grep -o '<h1>[^<]*</h1>'
+[GUEST deploy] curl --noproxy '*' -sS http://127.0.0.1:8081/ | grep -o '<h1>[^<]*</h1>'
+[GUEST ubuntu] sudo -n iptables -L SS10_UFW_DOCKER -v -n   # counters TRUOC: tat ca 0
+
+------------------------------------------------------------
+10. EXTERNAL CONNECTIVITY VERIFICATION (TU HOST)
+------------------------------------------------------------
+[HOST] curl --noproxy '*' -v --connect-timeout 5 --max-time 10 http://192.168.122.187:8080/ -o /tmp/opencode/nginx8080.html
+       -> HTTP/1.1 200 OK, exit=0, <h1>Nginx 8080</h1>
+[HOST] curl --noproxy '*' -v --connect-timeout 5 --max-time 10 http://192.168.122.187:8081/ -o /tmp/opencode/nginx8081.html
+       -> Connection timed out after 5001 ms, exit=28, khong co HTTP response
+[HOST] google-chrome --new-window http://192.168.122.187:8080/    -> trang Nginx 8080 hien thi
+[HOST] google-chrome http://192.168.122.187:8081/                 -> ERR_CONNECTION_TIMED_OUT
+[GUEST ubuntu] sudo -n iptables -L SS10_UFW_DOCKER -v -n
+       -> ctorigdstport 8080 ACCEPT 1 pkt; ctorigdstport 8081 DROP 5 pkt (sau do tang do browser)
+
+------------------------------------------------------------
+11. SSH VERIFICATION
+------------------------------------------------------------
+[HOST] ssh rikkei-deploy 'whoami; hostname'
+[HOST] ssh rikkei-staging 'whoami; hostname'
+[HOST] ssh -o BatchMode=yes -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i ~/.ssh/id_ed25519_rikkei_deploy root@192.168.122.187
+       ->Permission denied (publickey) (chinh sach Bai 03 van giu nguyen)
+[GUEST deploy] docker run --rm nginx:stable-alpine sh -c "getent hosts deb.debian.org >/dev/null && echo DNS_OK; wget -q -O /dev/null -T 8 http://archive.ubuntu.com/ubuntu/ && echo OUTBOUND_HTTP_OK"
+       -> DNS_OK / OUTBOUND_HTTP_OK
+
+------------------------------------------------------------
+12. PERSISTENCE TESTS
+------------------------------------------------------------
+[GUEST ubuntu] sudo -n ufw reload
+[HOST] curl ... 8080 -> HTTP 200; curl ... 8081 -> timeout; ssh rikkei-deploy -> deploy
+[GUEST ubuntu] sudo -n systemctl restart docker
+[GUEST ubuntu] sudo -n iptables -S DOCKER-USER; sudo -n iptables -S SS10_UFW_DOCKER  # drop-in ExecStartPost ap lai
+[GUEST deploy] cd /home/deploy/ss10-bai-04 && docker compose up -d && docker compose ps
+[HOST] curl ... 8080 -> 200; curl ... 8081 -> timeout
+[HOST] virsh -c qemu:///system shutdown rikkei-staging
+[HOST] virsh -c qemu:///system start rikkei-staging
+[HOST] ssh rikkei-staging 'hostname'  -> staging-server
+[GUEST ubuntu] sudo -n ufw status | head -1; systemctl is-active ss10-docker-firewall; systemctl is-enabled ss10-docker-firewall; sudo -n iptables -S DOCKER-USER
+[GUEST deploy] cd /home/deploy/ss10-bai-04 && docker compose up -d; internal curl 8080/8081 -> 200/200
+[HOST] curl ... 8080 -> 200; curl ... 8081 -> timeout
+[GUEST ubuntu] sudo -n iptables -S DOCKER-USER | grep -c SS10_UFW_DOCKER   # 1
+[GUEST ubuntu] sudo -n iptables -S SS10_UFW_DOCKER | grep -c 'ctorigdstport 8081'  # 1
+
+------------------------------------------------------------
+13. CLEANUP (chi xoa 2 container cua bai nay)
+------------------------------------------------------------
+[GUEST deploy] cd /home/deploy/ss10-bai-04 && docker compose down
+[GUEST deploy] docker compose ps   # khong con container nao cua demo
+[GUEST ubuntu] sudo -n ss -lntp | grep -E ':8080|:8081' || echo "ports free"
+
+------------------------------------------------------------
+GHI CHU
+------------------------------------------------------------
+- UFW deny 8081 chi de doc policy; khong du de chan Docker-published port.
+- Ctorigdstport duoc dung vi DOCKER-USER nhan goi da qua DNAT ve cong 80.
+- Khong stop container 8081, khong bind localhost, khong sua Nginx de tao that bai gia.
+- Khong flush toan bo ruleset; rollback chi xoa chain va rule cua bai nay.
+- Anh duoc chup trong luc ca 2 container con dang chay.

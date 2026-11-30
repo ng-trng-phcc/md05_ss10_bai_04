@@ -1,0 +1,23 @@
+# Khong commit private key, backup firewall, anh VM
+*.iso
+*.qcow2
+*.img
+*.raw
+id_rsa*
+id_ed25519*
+*.pem
+*.key
+*.p12
+*secret*
+*.token
+.env
+*.env
+iptables-save.txt
+ip6tables-save.txt
+nftables.txt
+ufw/
+auth.log
+*.log
+*.tmp
+*~
+.DS_Store

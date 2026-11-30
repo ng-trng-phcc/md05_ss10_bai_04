@@ -1,0 +1,12 @@
+[Unit]
+Description=MD05 SS10 Bai 04 - Docker-aware firewall rules (DOCKER-USER)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ss10-docker-firewall
+
+[Install]
+WantedBy=multi-user.target

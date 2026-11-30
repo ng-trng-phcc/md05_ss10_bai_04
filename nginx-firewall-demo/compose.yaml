@@ -1,0 +1,14 @@
+services:
+  nginx-8080:
+    image: nginx:stable-alpine
+    ports:
+      - "0.0.0.0:8080:80"
+    volumes:
+      - ./nginx-8080/index.html:/usr/share/nginx/html/index.html:ro
+
+  nginx-8081:
+    image: nginx:stable-alpine
+    ports:
+      - "0.0.0.0:8081:80"
+    volumes:
+      - ./nginx-8081/index.html:/usr/share/nginx/html/index.html:ro
